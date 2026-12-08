@@ -1,7 +1,7 @@
 import type { LoopRegion } from "./loop.ts";
 import { WavStream } from "./wav.ts";
 
-const LOOKAHEAD = 1.25;
+const LOOKAHEAD = 2.5;
 const LEAD = 0.04;
 const START_BUFFER = 0.4;
 
@@ -27,7 +27,6 @@ export class StreamPlayer {
     private repeats = Infinity;
     private clock = 0;
     private timer?: number;
-    private loopHead?: Promise<AudioBuffer>;
     private generation = 0;
 
     constructor(
@@ -47,6 +46,7 @@ export class StreamPlayer {
         this.loopEnd = Math.min(frames, Math.round(loop.end * sampleRate));
         if (this.loopStart >= 0 && this.loopEnd > this.loopStart && loop.end <= this.duration + 1 / sampleRate) {
             this.loop = { start: this.loopStart / sampleRate, end: this.loopEnd / sampleRate };
+            wav.retainLoop(this.loopStart, this.loopEnd);
         }
         this.cursor = this.next = { frame: 0, jumps: 0, armed: !!this.loop };
     }
@@ -146,17 +146,17 @@ export class StreamPlayer {
         let queuedUntil = Math.max(this.clock, now);
         for (const slice of this.pending) queuedUntil += (slice.end - slice.cursor.frame) / (sampleRate * this.rate);
         while (queuedUntil < now + LOOKAHEAD && this.pending.length < 32) {
+            // Prioritize the shorter opening ranges before fetching bulk audio.
+            if (this.pending.some((slice) => !slice.ready && slice.cursor.jumps === 0 && slice.cursor.frame < 2 * sampleRate))
+                break;
             let cursor = this.next;
             if (cursor.armed && cursor.frame === this.loopEnd && cursor.jumps < this.repeats) {
                 cursor = { frame: this.loopStart, jumps: cursor.jumps + 1, armed: true };
             }
             if (cursor.frame >= frames) break;
             const start = this.wav.blockStart(cursor.frame);
-            const buffer =
-                this.loopHead && start === this.wav.blockStart(this.loopStart)
-                    ? this.loopHead
-                    : this.wav.readBlock(start);
-            let end = Math.min(frames, start + this.wav.blockFrames);
+            const buffer = this.wav.readBlock(start);
+            let end = this.wav.blockEnd(start);
             if (cursor.armed && cursor.frame < this.loopEnd && cursor.jumps < this.repeats)
                 end = Math.min(end, this.loopEnd);
             const slice: Slice = { cursor, end };
@@ -204,12 +204,6 @@ export class StreamPlayer {
             this.scheduled.push({ cursor, first, last, rate: this.rate, node });
         }
         if (this.scheduled.length) {
-            if (this.loop && !this.loopHead && this.next.armed && this.next.jumps < this.repeats) {
-                this.loopHead = this.wav.readBlock(this.wav.blockStart(this.loopStart));
-                void this.loopHead.catch(() => {
-                    this.loopHead = undefined;
-                });
-            }
             this.timer = window.setTimeout(this.pump, 45);
             this.onState("playing");
         } else if (this.pending.length) {

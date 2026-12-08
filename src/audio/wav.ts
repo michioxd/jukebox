@@ -1,5 +1,7 @@
 const HEADER_BYTES = 4096;
-const CACHE_BLOCKS = 8;
+const RANGE_BYTES = 384_000;
+const RECENT_BLOCKS = 4;
+const LOOP_CACHE_BYTES = 64 * 1024 * 1024;
 
 async function readRange(url: string, start: number, length: number, signal: AbortSignal): Promise<DataView> {
     const response = await fetch(url, { signal, headers: { Range: `bytes=${start}-${start + length - 1}` } });
@@ -34,8 +36,12 @@ interface Format {
 }
 
 export class WavStream {
-    private readonly cache = new Map<number, Promise<AudioBuffer>>();
-    readonly blockFrames: number;
+    private readonly recent = new Map<number, Promise<AudioBuffer>>();
+    private readonly loopCache = new Map<number, Promise<AudioBuffer>>();
+    private readonly openingFrames: number;
+    private readonly openingEnd: number;
+    private readonly blockFrames: number;
+    private retainedLoop?: { start: number; end: number; limit: number };
     private readonly url: string;
     private readonly context: AudioContext;
     private readonly signal: AbortSignal;
@@ -46,7 +52,9 @@ export class WavStream {
         this.context = context;
         this.signal = signal;
         this.format = format;
-        this.blockFrames = Math.floor(format.sampleRate / 2);
+        this.blockFrames = Math.min(format.sampleRate * 2, Math.floor(RANGE_BYTES / format.frameBytes));
+        this.openingFrames = Math.min(Math.floor(format.sampleRate / 2), this.blockFrames);
+        this.openingEnd = this.openingFrames * 4;
     }
 
     static async open(url: string, context: AudioContext, signal: AbortSignal): Promise<WavStream> {
@@ -99,28 +107,50 @@ export class WavStream {
     }
 
     blockStart(frame: number): number {
-        return Math.floor(frame / this.blockFrames) * this.blockFrames;
+        if (frame < this.openingFrames) return 0;
+        if (frame < this.openingFrames * 2) return this.openingFrames;
+        if (frame < this.openingEnd) return this.openingFrames * 2;
+        return this.openingEnd + Math.floor((frame - this.openingEnd) / this.blockFrames) * this.blockFrames;
+    }
+
+    blockEnd(start: number): number {
+        let count = this.blockFrames;
+        if (start < this.openingFrames * 2) count = this.openingFrames;
+        else if (start < this.openingEnd) count = this.openingFrames * 2;
+        return Math.min(this.format.frames, start + count);
+    }
+
+    retainLoop(start: number, end: number): void {
+        const first = this.blockStart(start);
+        const bytesPerFrame = this.format.channels * Float32Array.BYTES_PER_ELEMENT;
+        // When a loop exceeds the budget, keep its prefix so the jump still lands on cached audio.
+        this.retainedLoop = { start: first, end, limit: first + Math.floor(LOOP_CACHE_BYTES / bytesPerFrame) };
     }
 
     readBlock(start: number): Promise<AudioBuffer> {
-        const cached = this.cache.get(start);
+        const end = this.blockEnd(start);
+        const loop = this.retainedLoop;
+        const retain = loop && start >= loop.start && start < loop.end && end <= loop.limit;
+        const cache = retain ? this.loopCache : this.recent;
+        const cached = cache.get(start);
         if (cached) {
-            this.cache.delete(start);
-            this.cache.set(start, cached);
+            if (!retain) {
+                cache.delete(start);
+                cache.set(start, cached);
+            }
             return cached;
         }
-        const pending = this.decodeBlock(start).catch((error: unknown) => {
-            if (this.cache.get(start) === pending) this.cache.delete(start);
+        const pending = this.decodeBlock(start, end - start).catch((error: unknown) => {
+            if (cache.get(start) === pending) cache.delete(start);
             throw error;
         });
-        this.cache.set(start, pending);
-        if (this.cache.size > CACHE_BLOCKS) this.cache.delete(this.cache.keys().next().value!);
+        cache.set(start, pending);
+        if (!retain && cache.size > RECENT_BLOCKS) cache.delete(cache.keys().next().value!);
         return pending;
     }
 
-    private async decodeBlock(start: number): Promise<AudioBuffer> {
-        const { frames, channels, sampleRate, frameBytes, dataOffset } = this.format;
-        const count = Math.min(this.blockFrames, frames - start);
+    private async decodeBlock(start: number, count: number): Promise<AudioBuffer> {
+        const { channels, sampleRate, frameBytes, dataOffset } = this.format;
         const bytes = await readRange(this.url, dataOffset + start * frameBytes, count * frameBytes, this.signal);
         if (bytes.byteLength !== count * frameBytes) throw new Error("Incomplete WAV sample data.");
         const buffer = this.context.createBuffer(channels, count, sampleRate);
