@@ -97,6 +97,7 @@ export class PlayerView extends LitElement {
         const state = engine?.state ?? "idle";
         const playing = state === "playing";
         const loading = state === "loading";
+        const buffering = state === "buffering";
         const duration = engine?.duration || this.track?.duration;
         const playable = (engine?.duration ?? 0) > 0;
         const position = this.scrub ?? engine?.position ?? 0;
@@ -104,7 +105,13 @@ export class PlayerView extends LitElement {
         const marked = loop && duration && duration > 0 ? loop : undefined;
         const loopStart = marked && duration ? (marked.start / duration) * 100 : 0;
         const loopWidth = marked && duration ? ((marked.end - marked.start) / duration) * 100 : 0;
-        const playLabel = loading ? "Loading audio" : playing ? "Pause" : state === "error" ? "Retry playback" : "Play";
+        const playLabel = loading
+            ? "Loading audio"
+            : playing || buffering
+              ? "Pause"
+              : state === "error"
+                ? "Retry playback"
+                : "Play";
         const error = engine?.error ?? "";
         const showError = error !== "" && error !== this.dismissedError;
         const muted = engine?.muted ?? false;
@@ -160,7 +167,7 @@ export class PlayerView extends LitElement {
                     aria-label=${playLabel}
                     ?disabled=${!this.canPlay || loading}
                     @click=${() => this.command("toggle")}
-                    >${loading ? html`<md-circular-progress indeterminate aria-hidden="true"></md-circular-progress>` : icon(playing ? "pause" : "play")}</md-filled-icon-button
+                    >${loading || buffering ? html`<md-circular-progress indeterminate aria-hidden="true"></md-circular-progress>` : icon(playing ? "pause" : "play")}</md-filled-icon-button
                 >
                 <md-icon-button aria-label="Next track" ?disabled=${!this.next} @click=${() => this.command("next")}
                     >${icon("next")}</md-icon-button
@@ -266,7 +273,7 @@ export class PlayerView extends LitElement {
                             }}
                         ></md-switch>
                     </label>
-                    ${engine?.canPreservePitch ? nothing : html`<p>Pitch preservation requires AudioWorklet and a secure connection.</p>`}
+                    ${engine?.canPreservePitch ? nothing : html`<p>This browser does not support changing pitch preservation.</p>`}
                 </div>
                 <div slot="actions">
                     <md-text-button

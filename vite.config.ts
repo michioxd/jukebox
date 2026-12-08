@@ -5,7 +5,10 @@ export default defineConfig({
     plugins: [
         legacy({
             targets: "Chrome >= 50, defaults",
-            additionalLegacyPolyfills: ["abortcontroller-polyfill/dist/polyfill-patch-fetch.js", "intersection-observer"],
+            additionalLegacyPolyfills: [
+                "abortcontroller-polyfill/dist/polyfill-patch-fetch.js",
+                "intersection-observer",
+            ],
         }),
     ],
     build: {

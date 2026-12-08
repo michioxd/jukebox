@@ -31,12 +31,13 @@ export class JukeboxApp extends LitElement {
     private savedPosition = "";
     private engine = new AudioEngine();
     private request?: AbortController;
-    private readonly audioSupported = typeof AudioContext === "function";
+    private readonly audioSupported = typeof Audio === "function";
 
     connectedCallback() {
         super.connectedCallback();
         this.engine.addEventListener("change", this.audioChanged);
         this.engine.addEventListener("ended", this.advance);
+        this.engine.addEventListener("autoplayblocked", this.promptForAutoplay);
         window.addEventListener("hashchange", this.openSharedTrack);
         window.addEventListener("pagehide", this.savePosition);
         document.addEventListener("visibilitychange", this.saveWhenHidden);
@@ -52,6 +53,7 @@ export class JukeboxApp extends LitElement {
         this.request?.abort();
         this.engine.removeEventListener("change", this.audioChanged);
         this.engine.removeEventListener("ended", this.advance);
+        this.engine.removeEventListener("autoplayblocked", this.promptForAutoplay);
         this.engine.dispose();
         this.engine = new AudioEngine();
         this.selection = undefined;
@@ -66,6 +68,9 @@ export class JukeboxApp extends LitElement {
     };
     private advance = () => {
         this.move(1);
+    };
+    private promptForAutoplay = () => {
+        this.autoplayPrompt = true;
     };
 
     private async readLibrary() {
@@ -98,11 +103,7 @@ export class JukeboxApp extends LitElement {
         this.selection = selection;
         if (!this.audioSupported) return;
         const track = selection.tracks[selection.index];
-        void this.engine.load(track.urls, track.loop, mode, position).then(() => {
-            if (mode === "shared" && this.selection === selection && this.engine.state === "paused") {
-                this.autoplayPrompt = true;
-            }
-        });
+        this.engine.load(track.urls, track.loop, mode, position);
     }
 
     private openSharedTrack = () => {
@@ -181,9 +182,9 @@ export class JukeboxApp extends LitElement {
         if (event.detail === "previous") this.move(-1);
         if (event.detail === "next") this.move(1);
         if (event.detail === "toggle" && this.selection) {
-            if (this.engine.state === "playing") this.engine.pause();
+            if (this.engine.state === "playing" || this.engine.state === "buffering") this.engine.pause();
             else if (this.engine.state === "error") this.select(this.selection, "play", this.engine.position);
-            else void this.engine.play();
+            else this.engine.play();
         }
     }
 
@@ -193,7 +194,7 @@ export class JukeboxApp extends LitElement {
         return html` <header class="bar">
                 <h1>michioxd's random jukebox</h1>
             </header>
-            ${!this.audioSupported ? html`<p class="compat" role="alert">Web Audio is unavailable. You can browse the library, but playback requires a browser with Web Audio.</p>` : nothing}
+            ${!this.audioSupported ? html`<p class="compat" role="alert">Audio playback is unavailable in this browser. You can still browse the library.</p>` : nothing}
             ${this.linkError ? html`<p class="compat" role="status">${this.linkError}</p>` : nothing}
             <main
                 aria-label="Library"
